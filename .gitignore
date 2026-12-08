@@ -1,0 +1,15 @@
+# Python virtual environment (OS-specific)
+.venv/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Generated output & logs
+leads.csv
+logs/

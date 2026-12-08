@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+set -e
+echo "[pre-commit] Checking Python syntax..."
+if [ -x ".venv/bin/python" ]; then
+  .venv/bin/python -m py_compile run_discovery.py logger.py
+else
+  python3 -m py_compile run_discovery.py logger.py
+fi

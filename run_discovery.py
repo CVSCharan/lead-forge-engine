@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""
+Phase 1 YouTube discovery worker.
+Usage (macOS / zsh):
+  export YOUTUBE_API_KEY="AIza..."
+  lead-forge-engine/.venv/bin/python lead-forge-engine/run_discovery.py --profile docs/lead-forge/schemas/examples/music-bands-hyderabad.json --dry-run
+  lead-forge-engine/.venv/bin/python lead-forge-engine/run_discovery.py --profile docs/lead-forge/schemas/examples/music-bands-hyderabad.json --out lead-forge-engine/leads.csv
+"""
+import argparse
+import csv
+import json
+import os
+import random
+import re
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import httpx
+from logger import get_logger
+
+YT = "https://www.googleapis.com/youtube/v3"
+log, RUN_ID = get_logger()
+
+
+@dataclass
+class Quota:
+    limit: int = 10000
+    used: int = 0
+
+    def spend(self, units: int, label: str) -> None:
+        self.used += units
+        log.info(f"  [quota] +{units:>4} ({label})  total={self.used}/{self.limit}")
+        if self.used > self.limit:
+            raise RuntimeError(f"YouTube quota exceeded: {self.used}/{self.limit}")
+
+
+def load_profile(path: str) -> dict:
+    with open(path, encoding="utf-8") as f:
+        p = json.load(f)
+    req = [
+        "version", "niche_id", "keywords", "platforms", "caps",
+        "qualification_rubric", "budget_signal_rules", "theme_presets",
+    ]
+    missing = [k for k in req if k not in p]
+    if missing:
+        sys.exit(f"FAIL: missing required keys {missing}")
+
+    w = p["qualification_rubric"]["weights"]
+    if sum(w.values()) != 100:
+        sys.exit(f"FAIL: weights sum to {sum(w.values())}, must be 100 -> {w}")
+
+    rb = p["qualification_rubric"]["reach_band"]
+    if rb["min"] > rb["max"]:
+        sys.exit(f"FAIL: reach_band.min {rb['min']} > max {rb['max']}")
+
+    if p["platforms"]["youtube"] and p["caps"]["max_youtube_searches"] < 1:
+        sys.exit("FAIL: youtube enabled but max_youtube_searches < 1")
+
+    return p
+
+
+IG_RE = re.compile(r"instagram\.com/([A-Za-z0-9_.]{2,30})", re.I)
+IG_SKIP = {"p", "reel", "reels", "explore", "tv", "stories", "accounts", "share"}
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+WA_RE = re.compile(r"(?:wa\.me/|whatsapp\.com/send\?phone=)(\+?\d{8,15})", re.I)
+LINK_RE = re.compile(r"https?://[^\s)\"']+", re.I)
+BIO_HOSTS = ("linktr.ee", "beacons.ai", "bio.link", "linkin.bio", "taplink.cc")
+
+
+def extract(desc: str) -> dict:
+    desc = desc or ""
+    ig = next((h.lower().rstrip(".") for h in IG_RE.findall(desc) if h.lower() not in IG_SKIP), None)
+    email = next((e.lower() for e in EMAIL_RE.findall(desc) if not e.lower().endswith((".png", ".jpg"))), None)
+    wa = WA_RE.search(desc)
+    links = LINK_RE.findall(desc)
+    return {
+        "ig_handle": ig,
+        "email": email,
+        "whatsapp": wa.group(1) if wa else None,
+        "external_links": links[:10],
+        "has_link_in_bio": any(h in l for l in links for h in BIO_HOSTS),
+    }
+
+
+def signals(profile: dict, text: str, links: list[str]) -> tuple[list[str], int]:
+    """Return (fired_signal_names, capped_budget_points)."""
+    fired, pts = [], 0
+    for rule in profile["budget_signal_rules"]:
+        pat, d = rule["pattern"], rule["detect"]
+        hit = False
+        if d == "regex":
+            hit = re.search(pat, text, re.I) is not None
+        elif d == "domain_match":
+            hit = re.search(pat, " ".join(links), re.I) is not None
+        elif d == "link_exists":
+            hit = any(re.search(pat, u, re.I) for u in links)
+        if hit:
+            fired.append(rule["signal"])
+            pts += rule["points"]
+    cap = profile["qualification_rubric"]["weights"]["budget_signal"]
+    return fired, min(cap, pts)
+
+
+def score(profile: dict, lead: dict) -> int:
+    w = profile["qualification_rubric"]["weights"]
+    rb = profile["qualification_rubric"]["reach_band"]
+    subs = lead.get("yt_subs") or 0
+
+    reachability = w["reachability"] if (lead["email"] or lead["whatsapp"] or lead["ig_handle"]) else 0
+    activity = w["activity"] if lead.get("last_upload_days", 999) <= profile["qualification_rubric"].get("active_within_days", 60) else 0
+    website_gap = w["website_gap"] if lead["has_link_in_bio"] else 0
+    reach_band = w["reach_band"] if rb["min"] <= subs <= rb["max"] else 0
+    _, budget = signals(profile, lead["_text"], lead["external_links"])
+    return min(100, reachability + activity + website_gap + reach_band + budget)
+
+
+def days_since(iso_ts: str | None) -> int:
+    if not iso_ts:
+        return 999
+    dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
+    return max(0, (datetime.now(timezone.utc) - dt).days)
+
+
+def yt(client: httpx.Client, key: str, path: str, max_retries: int = 3, **params) -> dict:
+    params["key"] = key
+    for attempt in range(max_retries + 1):
+        try:
+            r = client.get(f"{YT}/{path}", params=params, timeout=30)
+        except httpx.RequestError as exc:
+            if attempt == max_retries:
+                log.error(f"FAIL {path} network error: {exc}")
+                sys.exit(f"FAIL {path} network error: {exc}")
+            delay = (2 ** attempt) + random.uniform(0, 1)
+            log.warning(f"Retry {attempt + 1}/{max_retries} {path} after network error ({delay:.2f}s)")
+            time.sleep(delay)
+            continue
+
+        if r.status_code in (429, 500, 502, 503, 504) and attempt < max_retries:
+            delay = (2 ** attempt) + random.uniform(0, 1)
+            log.warning(f"Retry {attempt + 1}/{max_retries} {path} HTTP {r.status_code} ({delay:.2f}s)")
+            time.sleep(delay)
+            continue
+
+        if r.status_code != 200:
+            log.error(f"FAIL {path} {r.status_code}: {r.text[:400]}")
+            sys.exit(f"FAIL {path} {r.status_code}: {r.text[:400]}")
+        return r.json()
+    sys.exit(f"FAIL {path}: exhausted retries")
+
+
+def run(profile: dict, key: str | None, dry_run: bool) -> tuple[list[dict], int]:
+    q = Quota()
+    max_searches = profile["caps"]["max_youtube_searches"]
+    keywords = profile["keywords"][:max_searches]
+    log.info(f"[run:{RUN_ID}] [plan] {len(keywords)} searches x 100u = {len(keywords) * 100}u of {q.limit}")
+    if dry_run:
+        log.info(f"[run:{RUN_ID}] [dry-run] stopping before any API call")
+        return [], 0
+
+    if not key:
+        sys.exit("FAIL: YOUTUBE_API_KEY not set")
+
+    channel_ids: list[str] = []
+    with httpx.Client() as c:
+        for kw in keywords:
+            q.spend(100, f"search:{kw}")
+            data = yt(c, key, "search", part="snippet", q=kw, type="channel", maxResults=50, regionCode="IN")
+            channel_ids += [
+                i["id"]["channelId"] for i in data.get("items", []) if i.get("id", {}).get("channelId")
+            ]
+        channel_ids = list(dict.fromkeys(channel_ids))
+        log.info(f"[run:{RUN_ID}] [plan] {len(channel_ids)} unique channels")
+
+        channels = []
+        for i in range(0, len(channel_ids), 50):
+            q.spend(1, "channels.list")
+            channels += yt(
+                c, key, "channels", part="snippet,contentDetails,statistics", id=",".join(channel_ids[i:i + 50]), maxResults=50
+            ).get("items", [])
+
+        leads: dict[str, dict] = {}
+        for ch in channels:
+            uploads = ch["contentDetails"]["relatedPlaylists"]["uploads"]
+            q.spend(1, f"playlistItems:{ch['id']}")
+            pl = yt(c, key, "playlistItems", part="snippet,contentDetails", playlistId=uploads, maxResults=10)
+            items = pl.get("items", [])
+            vids = [i["contentDetails"]["videoId"] for i in items if i.get("contentDetails", {}).get("videoId")]
+            if not vids:
+                continue
+            q.spend(1, f"videos.list:{ch['id']}")
+            vd = yt(c, key, "videos", part="snippet", id=",".join(vids), maxResults=50)
+            text = " ".join((v["snippet"].get("description") or "") for v in vd.get("items", []))
+            text += " " + (ch["snippet"].get("description") or "")
+            ex = extract(text)
+            name = ch["snippet"]["title"]
+            newest_ts = items[0].get("snippet", {}).get("publishedAt")
+            lead = {
+                "band_name": name,
+                "source": "youtube",
+                "youtube_channel_id": ch["id"],
+                "yt_subs": int(ch["statistics"].get("subscriberCount", 0) or 0),
+                "last_upload_days": days_since(newest_ts),
+                **ex,
+                "_text": text,
+            }
+            lead["qualification_score"] = score(profile, lead)
+            key_ = ex["ig_handle"] or name.lower().strip()
+            leads.setdefault(key_, lead)
+    return list(leads.values()), q.used
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--profile", required=True)
+    ap.add_argument("--out", default="leads.csv")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--min-score", type=int, default=None)
+    a = ap.parse_args()
+
+    profile = load_profile(a.profile)
+    key = os.environ.get("YOUTUBE_API_KEY")
+    leads, quota_used = run(profile, key, a.dry_run)
+    threshold = a.min_score or profile["qualification_rubric"]["min_score_to_enrich"]
+    leads.sort(key=lambda x: x["qualification_score"], reverse=True)
+
+    cols = [
+        "band_name", "ig_handle", "email", "whatsapp", "yt_subs",
+        "has_link_in_bio", "qualification_score", "youtube_channel_id", "source",
+    ]
+    with open(a.out, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
+        w.writeheader()
+        for l in leads:
+            w.writerow(l)
+
+    n = len(leads)
+    ok = sum(1 for l in leads if l["qualification_score"] >= threshold)
+    reachable = sum(1 for l in leads if l["email"] or l["whatsapp"] or l["ig_handle"])
+    print(f"\n[done] {n} unique leads -> {a.out}")
+    print(f"  reachable contact : {reachable}")
+    print(f"  score >= {threshold}   : {ok}")
+    print(f"  quota used        : {quota_used}")
+
+
+if __name__ == "__main__":
+    main()
