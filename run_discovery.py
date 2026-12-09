@@ -16,7 +16,13 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 import httpx
+try:
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parent / ".env")
+except ImportError:
+    pass
 from crawler import audit_website, classify_email, crawl_bio_links, pick_website_url
 from logger import get_logger
 

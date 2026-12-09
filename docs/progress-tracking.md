@@ -8,9 +8,9 @@
 - [x] Implement YouTube Data API v3 discovery (`run_discovery.py`: channel + last 10 video descriptions + regex social/contact extraction + `qualification_score` + `exclude_keywords` + CSV export)
 - [x] Implement Link-in-Bio harvester & website auditor (`crawler.py`: `website_url`, `website_status`, `pitch_angle`, `fired_signals`, `email_type`, `last_upload_days`, `enrichment_json`)
 - [x] Run live enriched discovery batch (`music-bands-hyderabad.json`: `38` excluded, `155` enriched leads, `44` reachable, `25` score `>= 55`, `823u` quota) and sync to Supabase Postgres
+- [x] Add `.env.example` + `python-dotenv` auto-loading in `run_discovery.py`
 
 ## Next / Pending
-- [ ] Add `.env.example` + `python-dotenv` auto-loading in `run_discovery.py`
 - [ ] Implement Google Search discovery adapter (`site:instagram.com` via SerpApi)
 - [ ] Implement Instagram Hashtag / Profile enrichment adapter (Apify)
 - [ ] Add Google Maps local venue discovery adapter
