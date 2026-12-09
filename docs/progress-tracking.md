@@ -1,16 +1,17 @@
 # Progress Tracking — `lead-forge-engine`
 
-**Status:** Phase 1 MVP (YouTube Discovery Ready)
-**Last Updated:** 2026-12-08
+**Status:** Phase 2 Enriched Discovery & Website Auditing Live
+**Last Updated:** 2026-12-10
 
 ## Completed
-- [x] Initialize `lead-forge-engine` (`requirements.txt`, OS-local `.venv`, `.gitignore`)
-- [x] Implement YouTube Data API v3 discovery MVP (`run_discovery.py`: channel + last 10 video descriptions + regex social/contact extraction + `qualification_score` + CSV export)
+- [x] Initialize `lead-forge-engine` (`requirements.txt`, OS-local `.venv`, `.gitignore`, structured logging)
+- [x] Implement YouTube Data API v3 discovery (`run_discovery.py`: channel + last 10 video descriptions + regex social/contact extraction + `qualification_score` + `exclude_keywords` + CSV export)
+- [x] Implement Link-in-Bio harvester & website auditor (`crawler.py`: `website_url`, `website_status`, `pitch_angle`, `fired_signals`, `email_type`, `last_upload_days`, `enrichment_json`)
+- [x] Run live enriched discovery batch (`music-bands-hyderabad.json`: `38` excluded, `155` enriched leads, `44` reachable, `25` score `>= 55`, `823u` quota) and sync to Supabase Postgres
 
 ## Next / Pending
-- [ ] Add `.env.example` + `python-dotenv` support
-- [ ] Expand `has_custom_website` check beyond `has_link_in_bio` (handle no-link bands and Spotify/Bandcamp/SoundCloud-only links)
-- [ ] Implement Google Search discovery module (`site:instagram.com` via SerpApi/Apify)
-- [ ] Implement Link-in-Bio / website crawler (`httpx` + `BeautifulSoup` + normalized dedupe)
-- [ ] Add Supabase sync + `query_cache` + compliance/retention gates
-- [ ] Run initial test batch (`music-bands-hyderabad.json`) with live `YOUTUBE_API_KEY`
+- [ ] Add `.env.example` + `python-dotenv` auto-loading in `run_discovery.py`
+- [ ] Implement Google Search discovery adapter (`site:instagram.com` via SerpApi)
+- [ ] Implement Instagram Hashtag / Profile enrichment adapter (Apify)
+- [ ] Add Google Maps local venue discovery adapter
+- [ ] Add direct Supabase sync + `query_cache` inside `run_discovery.py`
