@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import httpx
+from crawler import audit_website, classify_email, crawl_bio_links, pick_website_url
 from logger import get_logger
 
 YT = "https://www.googleapis.com/youtube/v3"
@@ -102,17 +103,26 @@ def signals(profile: dict, text: str, links: list[str]) -> tuple[list[str], int]
     return fired, min(cap, pts)
 
 
-def score(profile: dict, lead: dict) -> int:
+def is_excluded(profile: dict, title: str, desc: str) -> bool:
+    excludes = [w.lower() for w in profile.get("exclude_keywords", []) if w]
+    if not excludes:
+        return False
+    haystack = f"{title} {desc}".lower()
+    return any(re.search(rf"\b{re.escape(w)}\b", haystack) for w in excludes)
+
+
+def score(profile: dict, lead: dict) -> tuple[int, list[str]]:
     w = profile["qualification_rubric"]["weights"]
     rb = profile["qualification_rubric"]["reach_band"]
     subs = lead.get("yt_subs") or 0
 
     reachability = w["reachability"] if (lead["email"] or lead["whatsapp"] or lead["ig_handle"]) else 0
     activity = w["activity"] if lead.get("last_upload_days", 999) <= profile["qualification_rubric"].get("active_within_days", 60) else 0
-    website_gap = w["website_gap"] if lead["has_link_in_bio"] else 0
+    website_gap = w["website_gap"] if lead.get("website_status") in ("none", "link_in_bio_only", "needs_improvement") else 0
     reach_band = w["reach_band"] if rb["min"] <= subs <= rb["max"] else 0
-    _, budget = signals(profile, lead["_text"], lead["external_links"])
-    return min(100, reachability + activity + website_gap + reach_band + budget)
+    fired, budget = signals(profile, lead["_text"], lead["external_links"])
+    total = min(100, reachability + activity + website_gap + reach_band + budget)
+    return total, fired
 
 
 def days_since(iso_ts: str | None) -> int:
@@ -141,6 +151,10 @@ def yt(client: httpx.Client, key: str, path: str, max_retries: int = 3, **params
             log.warning(f"Retry {attempt + 1}/{max_retries} {path} HTTP {r.status_code} ({delay:.2f}s)")
             time.sleep(delay)
             continue
+
+        if r.status_code == 404 and path == "playlistItems":
+            log.warning(f"Skipping channel with no public uploads playlist ({params.get('playlistId')})")
+            return {"items": []}
 
         if r.status_code != 200:
             log.error(f"FAIL {path} {r.status_code}: {r.text[:400]}")
@@ -180,7 +194,14 @@ def run(profile: dict, key: str | None, dry_run: bool) -> tuple[list[dict], int]
             ).get("items", [])
 
         leads: dict[str, dict] = {}
+        excluded_count = 0
         for ch in channels:
+            name = ch["snippet"]["title"]
+            ch_desc = ch["snippet"].get("description") or ""
+            if is_excluded(profile, name, ch_desc):
+                excluded_count += 1
+                continue
+
             uploads = ch["contentDetails"]["relatedPlaylists"]["uploads"]
             q.spend(1, f"playlistItems:{ch['id']}")
             pl = yt(c, key, "playlistItems", part="snippet,contentDetails", playlistId=uploads, maxResults=10)
@@ -190,23 +211,69 @@ def run(profile: dict, key: str | None, dry_run: bool) -> tuple[list[dict], int]
                 continue
             q.spend(1, f"videos.list:{ch['id']}")
             vd = yt(c, key, "videos", part="snippet", id=",".join(vids), maxResults=50)
-            text = " ".join((v["snippet"].get("description") or "") for v in vd.get("items", []))
-            text += " " + (ch["snippet"].get("description") or "")
+            v_items = vd.get("items", [])
+            text = " ".join((v["snippet"].get("description") or "") for v in v_items) + " " + ch_desc
             ex = extract(text)
-            name = ch["snippet"]["title"]
+
+            # Crawl Link-in-Bio if present to harvest deeper contacts/custom site
+            custom_url, bio_url = pick_website_url(ex["external_links"])
+            if bio_url and not custom_url:
+                bio_links = crawl_bio_links(c, bio_url)
+                if bio_links:
+                    ex["external_links"] = list(dict.fromkeys(ex["external_links"] + bio_links))[:15]
+                    custom_url, _ = pick_website_url(ex["external_links"])
+
+            # Audit custom website if found
+            website_audit = None
+            if custom_url:
+                website_audit = audit_website(c, custom_url)
+                if not website_audit["reachable"] or len(website_audit["issues"]) >= 1:
+                    website_status = "needs_improvement"
+                    pitch_angle = "upgrade_site"
+                else:
+                    website_status = "good"
+                    pitch_angle = "low_priority"
+            elif bio_url or ex["has_link_in_bio"]:
+                website_status = "link_in_bio_only"
+                pitch_angle = "new_site"
+            else:
+                website_status = "none"
+                pitch_angle = "new_site"
+
             newest_ts = items[0].get("snippet", {}).get("publishedAt")
+            top_videos = [
+                {"id": v["id"], "title": v["snippet"].get("title", "")}
+                for v in v_items[:3]
+                if v.get("id")
+            ]
             lead = {
                 "band_name": name,
                 "source": "youtube",
                 "youtube_channel_id": ch["id"],
                 "yt_subs": int(ch["statistics"].get("subscriberCount", 0) or 0),
                 "last_upload_days": days_since(newest_ts),
+                "email_type": classify_email(ex["email"]),
+                "website_url": custom_url or bio_url or "",
+                "website_status": website_status,
+                "pitch_angle": pitch_angle,
                 **ex,
                 "_text": text,
             }
-            lead["qualification_score"] = score(profile, lead)
+            total_score, fired = score(profile, lead)
+            lead["qualification_score"] = total_score
+            lead["fired_signals"] = "|".join(fired)
+            lead["enrichment_json"] = json.dumps(
+                {
+                    "bio_text": ch_desc[:500],
+                    "top_videos": top_videos,
+                    "website_audit": website_audit,
+                    "external_links": ex["external_links"],
+                },
+                ensure_ascii=False,
+            )
             key_ = ex["ig_handle"] or name.lower().strip()
             leads.setdefault(key_, lead)
+        log.info(f"[run:{RUN_ID}] [filter] excluded={excluded_count} kept={len(leads)}")
     return list(leads.values()), q.used
 
 
@@ -225,8 +292,10 @@ def main() -> None:
     leads.sort(key=lambda x: x["qualification_score"], reverse=True)
 
     cols = [
-        "band_name", "ig_handle", "email", "whatsapp", "yt_subs",
-        "has_link_in_bio", "qualification_score", "youtube_channel_id", "source",
+        "band_name", "ig_handle", "email", "email_type", "whatsapp", "yt_subs",
+        "last_upload_days", "has_link_in_bio", "website_url", "website_status",
+        "pitch_angle", "fired_signals", "qualification_score", "youtube_channel_id",
+        "source", "enrichment_json",
     ]
     with open(a.out, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")

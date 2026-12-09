@@ -2,7 +2,7 @@
 set -e
 echo "[pre-commit] Checking Python syntax..."
 if [ -x ".venv/bin/python" ]; then
-  .venv/bin/python -m py_compile run_discovery.py logger.py
+  .venv/bin/python -m py_compile run_discovery.py logger.py crawler.py
 else
-  python3 -m py_compile run_discovery.py logger.py
+  python3 -m py_compile run_discovery.py logger.py crawler.py
 fi
