@@ -11,6 +11,7 @@ __pycache__/
 *.py[cod]
 
 # Generated output, local DB & logs
-leads.csv
+*.csv
+exports/
 data/
 logs/
