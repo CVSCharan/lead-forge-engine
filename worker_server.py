@@ -15,102 +15,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-import httpx
 from dotenv import load_dotenv
+
+from supabase_sync import sync_to_supabase
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
 ENGINE_DIR = Path(__file__).resolve().parent
-
-
-def _slugify(text: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
-    return slug[:60] or "lead"
-
-
-def _sync_to_supabase(
-    csv_rows: list[dict[str, str]],
-    *,
-    run_id: str,
-    niche_id: str,
-    display_name: str,
-    city: str,
-    mode: str,
-    platforms: dict[str, Any],
-    keywords: list[str],
-    quota_used: int,
-) -> int:
-    url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-    key = (os.getenv("SUPABASE_SECRET_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
-    if not url or not key:
-        return 0
-
-    headers = {
-        "apikey": key,
-        "Authorization": f"Bearer {key}",
-        "Content-Type": "application/json",
-    }
-
-    lead_payloads = []
-    for row in csv_rows:
-        name = (row.get("band_name") or row.get("name") or "").strip()
-        if not name:
-            continue
-        yt_id = (row.get("youtube_channel_id") or "").strip()
-        slug = _slugify(f"{name}-{yt_id[-6:]}" if yt_id else name)
-        lead_payloads.append(
-            {
-                "slug": slug,
-                "niche_id": niche_id,
-                "name": name,
-                "city": city,
-                "youtube_channel_id": yt_id or None,
-                "youtube_subscribers": int(row.get("yt_subs") or 0),
-                "instagram_handle": (row.get("ig_handle") or "").strip() or None,
-                "email": (row.get("email") or "").strip() or None,
-                "email_type": (row.get("email_type") or "").strip() or None,
-                "whatsapp": (row.get("whatsapp") or "").strip() or None,
-                "has_custom_website": (row.get("has_link_in_bio") or "").lower() != "true",
-                "website_url": (row.get("website_url") or "").strip() or None,
-                "website_status": (row.get("website_status") or "").strip() or None,
-                "pitch_angle": (row.get("pitch_angle") or "").strip() or None,
-                "last_active_days": int(row["last_upload_days"]) if row.get("last_upload_days") else None,
-                "fired_signals": json.loads(row["fired_signals"]) if row.get("fired_signals") else [],
-                "qualification_score": int(row.get("qualification_score") or 0),
-                "raw_payload": json.loads(row["enrichment_json"]) if row.get("enrichment_json") else {},
-            }
-        )
-
-    reachable = sum(1 for r in csv_rows if r.get("email") or r.get("whatsapp") or r.get("ig_handle"))
-    with httpx.Client(timeout=30.0) as client:
-        if lead_payloads:
-            resp = client.post(
-                f"{url}/rest/v1/leads?on_conflict=slug",
-                headers={**headers, "Prefer": "resolution=merge-duplicates,return=minimal"},
-                json=lead_payloads,
-            )
-            resp.raise_for_status()
-
-        run_resp = client.post(
-            f"{url}/rest/v1/scrape_runs",
-            headers={**headers, "Prefer": "return=minimal"},
-            json={
-                "id": run_id,
-                "niche_id": niche_id,
-                "display_name": display_name,
-                "city": city,
-                "mode": mode,
-                "platforms": platforms,
-                "keywords": keywords,
-                "leads_found": len(lead_payloads),
-                "reachable_count": reachable,
-                "quota_used": quota_used,
-                "status": "completed",
-            },
-        )
-        run_resp.raise_for_status()
-
-    return len(lead_payloads)
 
 
 class WorkerHandler(BaseHTTPRequestHandler):
@@ -208,7 +119,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 with tmp_csv.open("r", encoding="utf-8", newline="") as fp:
                     csv_rows = list(csv.DictReader(fp))
 
-            synced = _sync_to_supabase(
+            synced = sync_to_supabase(
                 csv_rows,
                 run_id=run_id,
                 niche_id=str(profile.get("niche_id") or "custom"),

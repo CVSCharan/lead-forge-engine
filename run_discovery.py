@@ -299,6 +299,7 @@ def main() -> None:
     ap.add_argument("--out", default="leads.csv")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--min-score", type=int, default=None)
+    ap.add_argument("--sync-supabase", action="store_true", help="Upsert leads and scrape run directly to Supabase")
     a = ap.parse_args()
 
     profile = load_profile(a.profile)
@@ -326,6 +327,22 @@ def main() -> None:
     print(f"  reachable contact : {reachable}")
     print(f"  score >= {threshold}   : {ok}")
     print(f"  quota used        : {quota_used}")
+
+    if a.sync_supabase and not a.dry_run:
+        from supabase_sync import sync_to_supabase
+
+        synced = sync_to_supabase(
+            leads,
+            run_id=RUN_ID,
+            niche_id=str(profile.get("niche_id") or "custom"),
+            display_name=str(profile.get("display_name") or "Custom Niche"),
+            city=str((profile.get("location") or {}).get("city") or ""),
+            mode="live",
+            platforms=profile.get("platforms") or {},
+            keywords=profile.get("keywords") or [],
+            quota_used=quota_used,
+        )
+        print(f"  synced supabase   : {synced}")
 
 
 if __name__ == "__main__":
