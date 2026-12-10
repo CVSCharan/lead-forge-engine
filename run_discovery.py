@@ -14,6 +14,7 @@ import random
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -221,65 +222,74 @@ def run(profile: dict, key: str | None, dry_run: bool) -> tuple[list[dict], int]
             text = " ".join((v["snippet"].get("description") or "") for v in v_items) + " " + ch_desc
             ex = extract(text)
 
-            # Crawl Link-in-Bio if present to harvest deeper contacts/custom site
-            custom_url, bio_url = pick_website_url(ex["external_links"])
-            if bio_url and not custom_url:
-                bio_links = crawl_bio_links(c, bio_url)
-                if bio_links:
-                    ex["external_links"] = list(dict.fromkeys(ex["external_links"] + bio_links))[:15]
-                    custom_url, _ = pick_website_url(ex["external_links"])
-
-            # Audit custom website if found
-            website_audit = None
-            if custom_url:
-                website_audit = audit_website(c, custom_url)
-                if not website_audit["reachable"] or len(website_audit["issues"]) >= 1:
-                    website_status = "needs_improvement"
-                    pitch_angle = "upgrade_site"
-                else:
-                    website_status = "good"
-                    pitch_angle = "low_priority"
-            elif bio_url or ex["has_link_in_bio"]:
-                website_status = "link_in_bio_only"
-                pitch_angle = "new_site"
-            else:
-                website_status = "none"
-                pitch_angle = "new_site"
-
-            newest_ts = items[0].get("snippet", {}).get("publishedAt")
-            top_videos = [
-                {"id": v["id"], "title": v["snippet"].get("title", "")}
-                for v in v_items[:3]
-                if v.get("id")
-            ]
-            lead = {
-                "band_name": name,
-                "source": "youtube",
-                "youtube_channel_id": ch["id"],
-                "yt_subs": int(ch["statistics"].get("subscriberCount", 0) or 0),
-                "last_upload_days": days_since(newest_ts),
-                "email_type": classify_email(ex["email"]),
-                "website_url": custom_url or bio_url or "",
-                "website_status": website_status,
-                "pitch_angle": pitch_angle,
-                **ex,
-                "_text": text,
-            }
-            total_score, fired = score(profile, lead)
-            lead["qualification_score"] = total_score
-            lead["fired_signals"] = "|".join(fired)
-            lead["enrichment_json"] = json.dumps(
-                {
-                    "bio_text": ch_desc[:500],
-                    "top_videos": top_videos,
-                    "website_audit": website_audit,
-                    "external_links": ex["external_links"],
-                },
-                ensure_ascii=False,
-            )
+            # Store raw channel bundle; crawl/audit runs in parallel below
             key_ = ex["ig_handle"] or name.lower().strip()
-            leads.setdefault(key_, lead)
-        log.info(f"[run:{RUN_ID}] [filter] excluded={excluded_count} kept={len(leads)}")
+            if key_ not in leads:
+                newest_ts = items[0].get("snippet", {}).get("publishedAt")
+                top_videos = [
+                    {"id": v["id"], "title": v["snippet"].get("title", "")}
+                    for v in v_items[:3]
+                    if v.get("id")
+                ]
+                leads[key_] = {
+                    "band_name": name,
+                    "source": "youtube",
+                    "youtube_channel_id": ch["id"],
+                    "yt_subs": int(ch["statistics"].get("subscriberCount", 0) or 0),
+                    "last_upload_days": days_since(newest_ts),
+                    "email_type": classify_email(ex["email"]),
+                    **ex,
+                    "_text": text,
+                    "_bio_text": ch_desc[:500],
+                    "_top_videos": top_videos,
+                }
+
+        def enrich_one(lead: dict) -> dict:
+            with httpx.Client(timeout=8.0, follow_redirects=True) as wc:
+                custom_url, bio_url = pick_website_url(lead["external_links"])
+                if bio_url and not custom_url:
+                    bio_links = crawl_bio_links(wc, bio_url)
+                    if bio_links:
+                        lead["external_links"] = list(dict.fromkeys(lead["external_links"] + bio_links))[:15]
+                        custom_url, _ = pick_website_url(lead["external_links"])
+
+                website_audit = None
+                if custom_url:
+                    website_audit = audit_website(wc, custom_url)
+                    if not website_audit["reachable"] or len(website_audit["issues"]) >= 1:
+                        website_status = "needs_improvement"
+                        pitch_angle = "upgrade_site"
+                    else:
+                        website_status = "good"
+                        pitch_angle = "low_priority"
+                elif bio_url or lead["has_link_in_bio"]:
+                    website_status = "link_in_bio_only"
+                    pitch_angle = "new_site"
+                else:
+                    website_status = "none"
+                    pitch_angle = "new_site"
+
+                lead["website_url"] = custom_url or bio_url or ""
+                lead["website_status"] = website_status
+                lead["pitch_angle"] = pitch_angle
+                total_score, fired = score(profile, lead)
+                lead["qualification_score"] = total_score
+                lead["fired_signals"] = "|".join(fired)
+                lead["enrichment_json"] = json.dumps(
+                    {
+                        "bio_text": lead.pop("_bio_text", ""),
+                        "top_videos": lead.pop("_top_videos", []),
+                        "website_audit": website_audit,
+                        "external_links": lead["external_links"],
+                    },
+                    ensure_ascii=False,
+                )
+                return lead
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            enriched = list(pool.map(enrich_one, leads.values()))
+        log.info(f"[run:{RUN_ID}] [filter] excluded={excluded_count} kept={len(enriched)}")
+        return enriched, q.used
     return list(leads.values()), q.used
 
 
