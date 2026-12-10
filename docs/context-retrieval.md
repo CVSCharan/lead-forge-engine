@@ -20,3 +20,9 @@ Create `.venv` inside `lead-forge-engine/` on your current OS and install `requi
 
 ## Shared Architecture & Schemas
 - Project architecture & schema docs live in `../docs/lead-forge/`.
+
+## Hosting & Deployment Strategy
+- **Do NOT deploy `lead-forge-engine` to Vercel** (Python scraping & link-in-bio crawling batches exceed serverless timeouts).
+- **Recommended Free / Low-Cost Production Stack:**
+  - **Phase 1 (Local Engine + Hosted Web — \$0/mo):** Run `lead-forge-engine` locally on demand; it syncs directly to the shared **Supabase** Postgres DB, so leads appear immediately on **Vercel** (`lead-forge-web`).
+  - **Phase 2 (24/7 Cloud Automation — \$0/mo or ~\$4–\$5/mo):** Co-host `n8n` + `lead-forge-engine` together via **Docker Compose** + Caddy HTTPS on **Oracle Cloud Always Free ARM VM (\$0/mo)** (best free tier) or **Hetzner CX22 / Railway (~\$4–\$5/mo)** (lowest setup friction). `lead-forge-web` on Vercel triggers remote scrapes via `N8N_SCRAPE_WEBHOOK_URL` and pitches via `N8N_PITCH_WEBHOOK_URL`.
