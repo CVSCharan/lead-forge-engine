@@ -13,9 +13,8 @@
 - [x] Finalize hosting decision: `lead-forge-engine` runs locally on-demand (\$0) or co-hosted with `n8n` in Docker Compose on Oracle Cloud Always Free VM (\$0/mo) / Hetzner (~\$4/mo) — never on Vercel
 - [x] Add `worker_server.py`, `Dockerfile`, `docker-compose.yml`, and `Caddyfile` for one-command `n8n` + `lead-forge-engine` HTTPS deployment
 - [x] Extract shared `supabase_sync.py` (used by `worker_server.py` + `run_discovery.py --sync-supabase`) and add `../docs/lead-forge/n8n-scrape-workflow.json`
+- [x] Implement Google Search discovery adapter (`adapters.py`, `site:instagram.com` via SerpApi) and `query_cache.py` deduplication (Supabase `query_cache` + local JSON fallback)
 
 ## Next / Pending
-- [ ] Implement Google Search discovery adapter (`site:instagram.com` via SerpApi)
 - [ ] Implement Instagram Hashtag / Profile enrichment adapter (Apify)
 - [ ] Add Google Maps local venue discovery adapter
-- [ ] Add `query_cache` deduplication inside `run_discovery.py`

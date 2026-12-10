@@ -24,6 +24,7 @@ try:
     load_dotenv(Path(__file__).resolve().parent / ".env")
 except ImportError:
     pass
+from adapters import discover_google_search
 from crawler import audit_website, classify_email, crawl_bio_links, pick_website_url
 from logger import get_logger
 
@@ -172,77 +173,95 @@ def yt(client: httpx.Client, key: str, path: str, max_retries: int = 3, **params
 
 def run(profile: dict, key: str | None, dry_run: bool) -> tuple[list[dict], int]:
     q = Quota()
+    platforms = profile.get("platforms") or {}
+    use_yt = bool(platforms.get("youtube", True))
+    use_serp = bool(platforms.get("google_search", False))
+    serp_key = os.environ.get("SERPAPI_API_KEY", "").strip()
+
     max_searches = profile["caps"]["max_youtube_searches"]
     keywords = profile["keywords"][:max_searches]
-    log.info(f"[run:{RUN_ID}] [plan] {len(keywords)} searches x 100u = {len(keywords) * 100}u of {q.limit}")
+    if use_yt:
+        log.info(f"[run:{RUN_ID}] [plan] YouTube: {len(keywords)} searches x 100u = {len(keywords) * 100}u of {q.limit}")
+    if use_serp:
+        serp_cap = min(len(profile["keywords"]), int(profile["caps"].get("max_google_searches", 5)))
+        log.info(f"[run:{RUN_ID}] [plan] Google Search (SerpApi): {serp_cap} queries")
     if dry_run:
         log.info(f"[run:{RUN_ID}] [dry-run] stopping before any API call")
         return [], 0
 
-    if not key:
+    if use_yt and not key:
         sys.exit("FAIL: YOUTUBE_API_KEY not set")
 
-    channel_ids: list[str] = []
+    leads: dict[str, dict] = {}
+    excluded_count = 0
     with httpx.Client() as c:
-        for kw in keywords:
-            q.spend(100, f"search:{kw}")
-            data = yt(c, key, "search", part="snippet", q=kw, type="channel", maxResults=50, regionCode="IN")
-            channel_ids += [
-                i["id"]["channelId"] for i in data.get("items", []) if i.get("id", {}).get("channelId")
-            ]
-        channel_ids = list(dict.fromkeys(channel_ids))
-        log.info(f"[run:{RUN_ID}] [plan] {len(channel_ids)} unique channels")
-
-        channels = []
-        for i in range(0, len(channel_ids), 50):
-            q.spend(1, "channels.list")
-            channels += yt(
-                c, key, "channels", part="snippet,contentDetails,statistics", id=",".join(channel_ids[i:i + 50]), maxResults=50
-            ).get("items", [])
-
-        leads: dict[str, dict] = {}
-        excluded_count = 0
-        for ch in channels:
-            name = ch["snippet"]["title"]
-            ch_desc = ch["snippet"].get("description") or ""
-            if is_excluded(profile, name, ch_desc):
-                excluded_count += 1
-                continue
-
-            uploads = ch["contentDetails"]["relatedPlaylists"]["uploads"]
-            q.spend(1, f"playlistItems:{ch['id']}")
-            pl = yt(c, key, "playlistItems", part="snippet,contentDetails", playlistId=uploads, maxResults=10)
-            items = pl.get("items", [])
-            vids = [i["contentDetails"]["videoId"] for i in items if i.get("contentDetails", {}).get("videoId")]
-            if not vids:
-                continue
-            q.spend(1, f"videos.list:{ch['id']}")
-            vd = yt(c, key, "videos", part="snippet", id=",".join(vids), maxResults=50)
-            v_items = vd.get("items", [])
-            text = " ".join((v["snippet"].get("description") or "") for v in v_items) + " " + ch_desc
-            ex = extract(text)
-
-            # Store raw channel bundle; crawl/audit runs in parallel below
-            key_ = ex["ig_handle"] or name.lower().strip()
-            if key_ not in leads:
-                newest_ts = items[0].get("snippet", {}).get("publishedAt")
-                top_videos = [
-                    {"id": v["id"], "title": v["snippet"].get("title", "")}
-                    for v in v_items[:3]
-                    if v.get("id")
+        if use_yt and key:
+            channel_ids: list[str] = []
+            for kw in keywords:
+                q.spend(100, f"search:{kw}")
+                data = yt(c, key, "search", part="snippet", q=kw, type="channel", maxResults=50, regionCode="IN")
+                channel_ids += [
+                    i["id"]["channelId"] for i in data.get("items", []) if i.get("id", {}).get("channelId")
                 ]
-                leads[key_] = {
-                    "band_name": name,
-                    "source": "youtube",
-                    "youtube_channel_id": ch["id"],
-                    "yt_subs": int(ch["statistics"].get("subscriberCount", 0) or 0),
-                    "last_upload_days": days_since(newest_ts),
-                    "email_type": classify_email(ex["email"]),
-                    **ex,
-                    "_text": text,
-                    "_bio_text": ch_desc[:500],
-                    "_top_videos": top_videos,
-                }
+            channel_ids = list(dict.fromkeys(channel_ids))
+            log.info(f"[run:{RUN_ID}] [plan] {len(channel_ids)} unique channels")
+
+            channels = []
+            for i in range(0, len(channel_ids), 50):
+                q.spend(1, "channels.list")
+                channels += yt(
+                    c, key, "channels", part="snippet,contentDetails,statistics", id=",".join(channel_ids[i:i + 50]), maxResults=50
+                ).get("items", [])
+
+            for ch in channels:
+                name = ch["snippet"]["title"]
+                ch_desc = ch["snippet"].get("description") or ""
+                if is_excluded(profile, name, ch_desc):
+                    excluded_count += 1
+                    continue
+
+                uploads = ch["contentDetails"]["relatedPlaylists"]["uploads"]
+                q.spend(1, f"playlistItems:{ch['id']}")
+                pl = yt(c, key, "playlistItems", part="snippet,contentDetails", playlistId=uploads, maxResults=10)
+                items = pl.get("items", [])
+                vids = [i["contentDetails"]["videoId"] for i in items if i.get("contentDetails", {}).get("videoId")]
+                if not vids:
+                    continue
+                q.spend(1, f"videos.list:{ch['id']}")
+                vd = yt(c, key, "videos", part="snippet", id=",".join(vids), maxResults=50)
+                v_items = vd.get("items", [])
+                text = " ".join((v["snippet"].get("description") or "") for v in v_items) + " " + ch_desc
+                ex = extract(text)
+
+                # Store raw channel bundle; crawl/audit runs in parallel below
+                key_ = ex["ig_handle"] or name.lower().strip()
+                if key_ not in leads:
+                    newest_ts = items[0].get("snippet", {}).get("publishedAt")
+                    top_videos = [
+                        {"id": v["id"], "title": v["snippet"].get("title", "")}
+                        for v in v_items[:3]
+                        if v.get("id")
+                    ]
+                    leads[key_] = {
+                        "band_name": name,
+                        "source": "youtube",
+                        "youtube_channel_id": ch["id"],
+                        "yt_subs": int(ch["statistics"].get("subscriberCount", 0) or 0),
+                        "last_upload_days": days_since(newest_ts),
+                        "email_type": classify_email(ex["email"]),
+                        **ex,
+                        "_text": text,
+                        "_bio_text": ch_desc[:500],
+                        "_top_videos": top_videos,
+                    }
+
+        if use_serp:
+            if serp_key:
+                serp_leads = discover_google_search(c, profile, serp_key, extract, is_excluded, log, RUN_ID)
+                for k, v in serp_leads.items():
+                    leads.setdefault(k, v)
+            else:
+                log.info(f"[run:{RUN_ID}] [serpapi] SERPAPI_API_KEY not set — skipping Google Search")
 
         def enrich_one(lead: dict) -> dict:
             with httpx.Client(timeout=8.0, follow_redirects=True) as wc:
