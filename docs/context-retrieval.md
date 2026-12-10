@@ -5,7 +5,7 @@ Python discovery, link-in-bio harvesting, website auditing, qualification scorin
 
 ## Key Files
 - `run_discovery.py` — Auto-loads `.env` (`python-dotenv`), runs YouTube Data API v3 + Google Search (SerpApi) discovery, parses channel & video descriptions, filters off-niche channels via `exclude_keywords`, computes `qualification_score` (`0–100`), exports CSV (`leads.csv`), and optionally syncs directly to Supabase (`--sync-supabase`).
-- `adapters.py` & `query_cache.py` — SerpApi Google Search discovery adapter (`site:instagram.com`) and 7-day query cache (Supabase `query_cache` with local `data/query-cache.json` fallback).
+- `adapters.py` & `query_cache.py` — Multi-platform discovery adapters (Google Search via SerpApi, Instagram Hashtag via Apify, Google Maps via SerpApi) and 7-day query cache (Supabase `query_cache` with local `data/query-cache.json` fallback).
 - `crawler.py` — Link-in-Bio harvester (`linktr.ee`, `beacons.ai`, `bio.link`, `solo.to`) and website auditor (`https`, mobile viewport, booking/contact CTA, HTTP status), classifying `website_status`, `pitch_angle` (`new_site`, `upgrade_site`, `low_priority`), `email_type`, and `enrichment_json`.
 - `logger.py` — Structured console/file run logger (`RUN_ID` correlation).
 - `worker_server.py` — Lightweight HTTP worker (`GET /health`, `POST /scrape` with `WORKER_SHARED_SECRET` bearer auth) that executes `run_discovery.py` and delegates persistence to `supabase_sync.py`.

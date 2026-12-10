@@ -24,7 +24,7 @@ try:
     load_dotenv(Path(__file__).resolve().parent / ".env")
 except ImportError:
     pass
-from adapters import discover_google_search
+from adapters import discover_google_maps, discover_google_search, discover_instagram_apify
 from crawler import audit_website, classify_email, crawl_bio_links, pick_website_url
 from logger import get_logger
 
@@ -176,7 +176,10 @@ def run(profile: dict, key: str | None, dry_run: bool) -> tuple[list[dict], int]
     platforms = profile.get("platforms") or {}
     use_yt = bool(platforms.get("youtube", True))
     use_serp = bool(platforms.get("google_search", False))
+    use_ig = bool(platforms.get("ig_hashtag", False))
+    use_maps = bool(platforms.get("google_maps", False))
     serp_key = os.environ.get("SERPAPI_API_KEY", "").strip()
+    apify_token = os.environ.get("APIFY_API_TOKEN", "").strip()
 
     max_searches = profile["caps"]["max_youtube_searches"]
     keywords = profile["keywords"][:max_searches]
@@ -185,6 +188,11 @@ def run(profile: dict, key: str | None, dry_run: bool) -> tuple[list[dict], int]
     if use_serp:
         serp_cap = min(len(profile["keywords"]), int(profile["caps"].get("max_google_searches", 5)))
         log.info(f"[run:{RUN_ID}] [plan] Google Search (SerpApi): {serp_cap} queries")
+    if use_ig:
+        log.info(f"[run:{RUN_ID}] [plan] Instagram (Apify): {len(profile.get('hashtags') or [])} hashtags")
+    if use_maps:
+        maps_cap = min(len(profile["keywords"]), int(profile["caps"].get("max_google_searches", 5)))
+        log.info(f"[run:{RUN_ID}] [plan] Google Maps (SerpApi): {maps_cap} queries")
     if dry_run:
         log.info(f"[run:{RUN_ID}] [dry-run] stopping before any API call")
         return [], 0
@@ -262,6 +270,22 @@ def run(profile: dict, key: str | None, dry_run: bool) -> tuple[list[dict], int]
                     leads.setdefault(k, v)
             else:
                 log.info(f"[run:{RUN_ID}] [serpapi] SERPAPI_API_KEY not set — skipping Google Search")
+
+        if use_ig:
+            if apify_token:
+                ig_leads = discover_instagram_apify(c, profile, apify_token, extract, is_excluded, log, RUN_ID)
+                for k, v in ig_leads.items():
+                    leads.setdefault(k, v)
+            else:
+                log.info(f"[run:{RUN_ID}] [apify] APIFY_API_TOKEN not set — skipping Instagram")
+
+        if use_maps:
+            if serp_key:
+                maps_leads = discover_google_maps(c, profile, serp_key, extract, is_excluded, log, RUN_ID)
+                for k, v in maps_leads.items():
+                    leads.setdefault(k, v)
+            else:
+                log.info(f"[run:{RUN_ID}] [gmaps] SERPAPI_API_KEY not set — skipping Google Maps")
 
         def enrich_one(lead: dict) -> dict:
             with httpx.Client(timeout=8.0, follow_redirects=True) as wc:

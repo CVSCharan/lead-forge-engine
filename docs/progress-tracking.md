@@ -14,7 +14,7 @@
 - [x] Add `worker_server.py`, `Dockerfile`, `docker-compose.yml`, and `Caddyfile` for one-command `n8n` + `lead-forge-engine` HTTPS deployment
 - [x] Extract shared `supabase_sync.py` (used by `worker_server.py` + `run_discovery.py --sync-supabase`) and add `../docs/lead-forge/n8n-scrape-workflow.json`
 - [x] Implement Google Search discovery adapter (`adapters.py`, `site:instagram.com` via SerpApi) and `query_cache.py` deduplication (Supabase `query_cache` + local JSON fallback)
+- [x] Implement Instagram Hashtag / Profile adapter (Apify `discover_instagram_apify`) and Google Maps local venue discovery adapter (SerpApi `discover_google_maps`)
 
 ## Next / Pending
-- [ ] Implement Instagram Hashtag / Profile enrichment adapter (Apify)
-- [ ] Add Google Maps local venue discovery adapter
+- [ ] Configure `SERPAPI_API_KEY` & `APIFY_API_TOKEN` in `.env` when enabling Google Search / Instagram / Google Maps runs
