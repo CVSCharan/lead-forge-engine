@@ -9,10 +9,10 @@
 - [x] Implement Link-in-Bio harvester & website auditor (`crawler.py`: `website_url`, `website_status`, `pitch_angle`, `fired_signals`, `email_type`, `last_upload_days`, `enrichment_json`)
 - [x] Run live enriched discovery batch (`music-bands-hyderabad.json`: `38` excluded, `155` enriched leads, `44` reachable, `25` score `>= 55`, `823u` quota) and sync to Supabase Postgres
 - [x] Add `.env.example` + `python-dotenv` auto-loading in `run_discovery.py` and verify `py_compile` + `--dry-run`
+- [x] Add `pytest` unit tests (`tests/test_crawler_and_scoring.py`, 5/5 passing)
 
 ## Next / Pending
 - [ ] Implement Google Search discovery adapter (`site:instagram.com` via SerpApi)
 - [ ] Implement Instagram Hashtag / Profile enrichment adapter (Apify)
 - [ ] Add Google Maps local venue discovery adapter
 - [ ] Add direct Supabase sync + `query_cache` inside `run_discovery.py`
-- [ ] Add `pytest` unit tests for `crawler.py` and scoring rubric
