@@ -7,6 +7,8 @@ Python discovery, link-in-bio harvesting, website auditing, qualification scorin
 - `run_discovery.py` — Auto-loads `.env` (`python-dotenv`), runs YouTube Data API v3 discovery, parses channel & last 10 video descriptions, filters off-niche channels via `exclude_keywords`, computes `qualification_score` (`0–100`), and exports CSV (`leads.csv`).
 - `crawler.py` — Link-in-Bio harvester (`linktr.ee`, `beacons.ai`, `bio.link`, `solo.to`) and website auditor (`https`, mobile viewport, booking/contact CTA, HTTP status), classifying `website_status`, `pitch_angle` (`new_site`, `upgrade_site`, `low_priority`), `email_type`, and `enrichment_json`.
 - `logger.py` — Structured console/file run logger (`RUN_ID` correlation).
+- `worker_server.py` — Lightweight HTTP worker (`GET /health`, `POST /scrape` with `WORKER_SHARED_SECRET` bearer auth) that executes `run_discovery.py` and syncs leads + `scrape_runs` to Supabase REST.
+- `Dockerfile`, `docker-compose.yml`, `Caddyfile` — One-command deployment for `n8n` + `lead-forge-engine` + automatic HTTPS on Oracle Cloud Always Free VM / Hetzner / Railway.
 - `requirements.txt` — Python dependencies (`httpx==0.27.2`, `python-dotenv==1.0.1`).
 - `.env.example` & `.gitignore` — Environment template and ignores (`.venv/`, `.env`, `__pycache__/`, `leads.csv`, `data/`).
 

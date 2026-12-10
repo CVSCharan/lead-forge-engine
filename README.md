@@ -27,6 +27,19 @@ $env:YOUTUBE_API_KEY="AIza..."
 
 *(Add `--dry-run` to preview YouTube quota spend without making API calls.)*
 
+## Docker Compose Deployment (`n8n` + `lead-forge-engine` + Caddy HTTPS)
+For 24/7 \$0/year hosting on an **Oracle Cloud Always Free ARM VM (`VM.Standard.A1.Flex`)** (or any Linux VPS):
+
+```bash
+cp .env.example .env
+# Fill YOUTUBE_API_KEY, SUPABASE_URL, SUPABASE_SECRET_KEY, N8N_DOMAIN, WORKER_SHARED_SECRET
+docker compose up -d --build
+```
+
+- **n8n** runs behind automatic Let's Encrypt HTTPS via `Caddyfile` (`https://<N8N_DOMAIN>`).
+- Inside n8n HTTP Request nodes, call `http://engine:8000/scrape` with header `Authorization: Bearer <WORKER_SHARED_SECRET>`.
+- In Vercel (`lead-forge-web`), set `N8N_SCRAPE_WEBHOOK_URL=https://<N8N_DOMAIN>/webhook/lead-forge-scrape`.
+
 ## Docs
 - [AGENTS.md](./AGENTS.md)
 - [docs/context-retrieval.md](./docs/context-retrieval.md)

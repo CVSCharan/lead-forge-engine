@@ -11,9 +11,9 @@
 - [x] Add `.env.example` + `python-dotenv` auto-loading in `run_discovery.py` and verify `py_compile` + `--dry-run`
 - [x] Add `pytest` unit tests (`tests/test_crawler_and_scoring.py`, 5/5 passing)
 - [x] Finalize hosting decision: `lead-forge-engine` runs locally on-demand (\$0) or co-hosted with `n8n` in Docker Compose on Oracle Cloud Always Free VM (\$0/mo) / Hetzner (~\$4/mo) — never on Vercel
+- [x] Add `worker_server.py`, `Dockerfile`, `docker-compose.yml`, and `Caddyfile` for one-command `n8n` + `lead-forge-engine` HTTPS deployment
 
 ## Next / Pending
-- [ ] (Optional for 24/7 remote scraping) Add `Dockerfile`, `docker-compose.yml` (`n8n` + `lead-forge-engine` HTTP runner + Caddy HTTPS) for Oracle Always Free VM / Hetzner / Railway
 - [ ] Implement Google Search discovery adapter (`site:instagram.com` via SerpApi)
 - [ ] Implement Instagram Hashtag / Profile enrichment adapter (Apify)
 - [ ] Add Google Maps local venue discovery adapter
