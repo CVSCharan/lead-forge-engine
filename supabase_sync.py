@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import uuid
 from typing import Any
 
 import httpx
@@ -13,6 +14,13 @@ import httpx
 def slugify(text: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
     return slug[:60] or "lead"
+
+
+def normalize_run_uuid(run_id: str) -> str:
+    try:
+        return str(uuid.UUID(str(run_id)))
+    except (ValueError, AttributeError):
+        return str(uuid.uuid4())
 
 
 def _parse_signals(raw: Any) -> list[str]:
@@ -111,7 +119,7 @@ def sync_to_supabase(
             f"{url}/rest/v1/scrape_runs",
             headers={**headers, "Prefer": "return=minimal"},
             json={
-                "id": run_id,
+                "id": normalize_run_uuid(run_id),
                 "niche_id": niche_id,
                 "display_name": display_name,
                 "city": city,
