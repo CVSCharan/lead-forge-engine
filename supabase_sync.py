@@ -82,12 +82,17 @@ def sync_to_supabase(
             raw_payload = {}
 
         last_days = row.get("last_upload_days")
+        normalized_id = normalize_run_uuid(run_id)
         lead_payloads.append(
             {
+                "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"lead-forge:{slug}")),
+                "run_id": normalized_id,
                 "slug": slug,
                 "niche_id": niche_id,
+                "niche_profile_version": "1.0.0",
+                "source_platform": str(row.get("source") or "youtube"),
+                "source_query": keywords[0] if keywords else niche_id,
                 "name": name,
-                "city": city,
                 "youtube_channel_id": yt_id or None,
                 "youtube_subscribers": int(row.get("yt_subs") or 0),
                 "instagram_handle": str(row.get("ig_handle") or "").strip() or None,
@@ -106,20 +111,13 @@ def sync_to_supabase(
         )
 
     reachable = sum(1 for r in rows if r.get("email") or r.get("whatsapp") or r.get("ig_handle"))
+    normalized_id = normalize_run_uuid(run_id)
     with httpx.Client(timeout=30.0) as client:
-        if lead_payloads:
-            resp = client.post(
-                f"{url}/rest/v1/leads?on_conflict=slug",
-                headers={**headers, "Prefer": "resolution=merge-duplicates,return=minimal"},
-                json=lead_payloads,
-            )
-            resp.raise_for_status()
-
         run_resp = client.post(
             f"{url}/rest/v1/scrape_runs",
             headers={**headers, "Prefer": "return=minimal"},
             json={
-                "id": normalize_run_uuid(run_id),
+                "id": normalized_id,
                 "niche_id": niche_id,
                 "display_name": display_name,
                 "city": city,
@@ -133,5 +131,13 @@ def sync_to_supabase(
             },
         )
         run_resp.raise_for_status()
+
+        if lead_payloads:
+            resp = client.post(
+                f"{url}/rest/v1/leads?on_conflict=slug",
+                headers={**headers, "Prefer": "resolution=merge-duplicates,return=minimal"},
+                json=lead_payloads,
+            )
+            resp.raise_for_status()
 
     return len(lead_payloads)
