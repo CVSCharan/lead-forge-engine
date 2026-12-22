@@ -6,7 +6,9 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      - N8N_DOMAIN=${N8N_DOMAIN:-localhost}
+      - N8N_DOMAIN=${N8N_DOMAIN:?Set N8N_DOMAIN}
+      - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER:?Set N8N_BASIC_AUTH_USER}
+      - N8N_BASIC_AUTH_HASH=${N8N_BASIC_AUTH_HASH:?Set N8N_BASIC_AUTH_HASH}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -18,14 +20,15 @@ services:
     image: n8nio/n8n:latest
     restart: unless-stopped
     environment:
-      - N8N_HOST=${N8N_DOMAIN:-localhost}
+      - N8N_HOST=${N8N_DOMAIN:?Set N8N_DOMAIN}
       - N8N_PORT=5678
-      - N8N_PROTOCOL=${N8N_PROTOCOL:-https}
-      - WEBHOOK_URL=${N8N_PROTOCOL:-https}://${N8N_DOMAIN:-localhost}/
+      - N8N_PROTOCOL=https
+      - WEBHOOK_URL=https://${N8N_DOMAIN:?Set N8N_DOMAIN}/
       - GENERIC_TIMEZONE=Asia/Kolkata
       - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
       - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
-      - WORKER_SHARED_SECRET=${WORKER_SHARED_SECRET:-}
+      - WORKER_SHARED_SECRET=${WORKER_SHARED_SECRET:?Set WORKER_SHARED_SECRET}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:?Set N8N_ENCRYPTION_KEY}
     volumes:
       - n8n_data:/home/node/.n8n
     depends_on:
