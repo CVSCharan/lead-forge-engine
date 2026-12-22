@@ -47,17 +47,23 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return
 
         secret = os.getenv("WORKER_SHARED_SECRET", "").strip()
-        if secret:
-            auth = self.headers.get("Authorization", "")
-            expected = f"Bearer {secret}"
-            if not hmac.compare_digest(auth, expected):
-                self._send_json(401, {"ok": False, "error": "Unauthorized"})
-                return
+        if not secret:
+            self._send_json(503, {"ok": False, "error": "Worker authentication is not configured"})
+            return
+
+        auth = self.headers.get("Authorization", "")
+        expected = f"Bearer {secret}"
+        if not hmac.compare_digest(auth, expected):
+            self._send_json(401, {"ok": False, "error": "Unauthorized"})
+            return
 
         try:
             length = int(self.headers.get("Content-Length") or "0")
+            if length <= 0 or length > 1_048_576:
+                self._send_json(413, {"ok": False, "error": "Request body must be between 1 byte and 1 MiB"})
+                return
             payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
-        except (ValueError, json.JSONDecodeError):
+        except (ValueError, json.JSONDecodeError, UnicodeDecodeError):
             self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
             return
 
@@ -111,7 +117,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 return
 
             combined = f"{proc.stderr}\n{proc.stdout}"
-            quota_match = re.search(r"total=(\d+)/", combined)
+            quota_match = re.search(r"total=(\\d+)/", combined)
             quota_used = int(quota_match.group(1)) if quota_match else 0
 
             csv_rows: list[dict[str, str]] = []
