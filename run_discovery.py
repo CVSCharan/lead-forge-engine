@@ -247,7 +247,7 @@ def run(profile: dict, key: str | None, dry_run: bool) -> tuple[list[dict], int]
                     newest_ts = items[0].get("snippet", {}).get("publishedAt")
                     top_videos = [
                         {"id": v["id"], "title": v["snippet"].get("title", "")}
-                        for v in v_items[:3]
+                        for v in v_items
                         if v.get("id")
                     ]
                     leads[key_] = {
@@ -259,7 +259,7 @@ def run(profile: dict, key: str | None, dry_run: bool) -> tuple[list[dict], int]
                         "email_type": classify_email(ex["email"]),
                         **ex,
                         "_text": text,
-                        "_bio_text": ch_desc[:500],
+                        "_bio_text": ch_desc,
                         "_top_videos": top_videos,
                     }
 

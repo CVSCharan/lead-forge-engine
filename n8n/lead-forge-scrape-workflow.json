@@ -1,0 +1,133 @@
+{
+  "name": "Lead Forge — Remote Engine Scrape Runner",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-forge-scrape",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "scrape-webhook-trigger",
+      "name": "Scrape Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [180, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst header = (name) => {\n  const key = Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase());\n  return key ? String(headers[key]) : '';\n};\nconst raw = item.binary && item.binary.data ? Buffer.from(item.binary.data.data, 'base64').toString('utf8') : JSON.stringify(item.json.body || {});\nconst timestamp = header('x-leadforge-timestamp');\nconst signature = header('x-leadforge-signature').replace(/^sha256=/i, '');\nconst secret = $env.N8N_WEBHOOK_SECRET || '';\nconst now = Math.floor(Date.now() / 1000);\nlet reason = '';\nif (!secret) reason = 'N8N_WEBHOOK_SECRET is not configured';\nelse if (!timestamp || !signature) reason = 'Missing signature headers';\nelse if (!/^\\d+$/.test(timestamp) || Math.abs(now - Number(timestamp)) > 300) reason = 'Timestamp outside allowed window';\nelse {\n  const expected = crypto.createHmac('sha256', secret).update(`${timestamp}.${raw}`, 'utf8').digest('hex');\n  const a = Buffer.from(expected, 'hex');\n  const b = Buffer.from(signature, 'hex');\n  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) reason = 'Signature mismatch';\n}\nlet body = {};\ntry { body = JSON.parse(raw); } catch (e) { reason = reason || 'Invalid JSON body'; }\nreturn [{ json: { valid: reason === '', reason, body, run_id: body.run_id || '' } }];"
+      },
+      "id": "verify-signature",
+      "name": "Verify HMAC Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "sig-valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "signature-valid",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [620, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: $json.reason || 'Unauthorized' } }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "respond-unauthorized",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [860, 460]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, accepted: true, mode: 'n8n', run_id: $json.run_id, message: 'Discovery job queued' } }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "respond-accepted",
+      "name": "Respond 202 Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [860, 180]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://engine:8000/scrape",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.WORKER_SHARED_SECRET}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "call-engine-worker",
+      "name": "Call Lead Forge Engine",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, 180]
+    }
+  ],
+  "connections": {
+    "Scrape Webhook": {
+      "main": [[{ "node": "Verify HMAC Signature", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC Signature": {
+      "main": [[{ "node": "Signature Valid?", "type": "main", "index": 0 }]]
+    },
+    "Signature Valid?": {
+      "main": [
+        [{ "node": "Respond 202 Accepted", "type": "main", "index": 0 }],
+        [{ "node": "Respond 401", "type": "main", "index": 0 }]
+      ]
+    },
+    "Respond 202 Accepted": {
+      "main": [[{ "node": "Call Lead Forge Engine", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}

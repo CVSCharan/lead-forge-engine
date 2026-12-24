@@ -23,6 +23,101 @@ def normalize_run_uuid(run_id: str) -> str:
         return str(uuid.uuid4())
 
 
+def _supabase_rest() -> tuple[str, dict[str, str]] | None:
+    url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    key = (os.getenv("SUPABASE_SECRET_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    if not url or not key:
+        return None
+    return url, {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+    }
+
+
+def claim_run(run_id: str, *, niche_id: str, display_name: str, city: str, mode: str) -> tuple[str, int]:
+    """Atomically claims a run_id in scrape_runs before any quota is spent.
+
+    Returns (state, http_status) where state is one of:
+      - "claimed": new row inserted with status='running'
+      - "in_flight": an existing row is still running
+      - "completed": the run already finished
+      - "failed": the run previously failed (caller may retry with a new key)
+      - "unavailable": Supabase is not configured (local/dev mode)
+      - "error": Supabase returned an unexpected response
+    """
+    rest = _supabase_rest()
+    if not rest:
+        return "unavailable", 200
+    url, headers = rest
+    normalized_id = normalize_run_uuid(run_id)
+
+    with httpx.Client(timeout=15.0) as client:
+        resp = client.post(
+            f"{url}/rest/v1/scrape_runs",
+            headers={**headers, "Prefer": "return=minimal"},
+            json={
+                "id": normalized_id,
+                "niche_id": niche_id,
+                "display_name": display_name,
+                "city": city,
+                "mode": mode,
+                "platforms": {},
+                "keywords": [],
+                "leads_found": 0,
+                "reachable_count": 0,
+                "quota_used": 0,
+                "status": "running",
+            },
+        )
+        if resp.status_code in (200, 201):
+            return "claimed", 200
+        if resp.status_code != 409:
+            return "error", resp.status_code
+
+        existing = client.get(
+            f"{url}/rest/v1/scrape_runs",
+            headers=headers,
+            params={"id": f"eq.{normalized_id}", "select": "status", "limit": 1},
+        )
+        if existing.status_code != 200:
+            return "error", existing.status_code
+        rows = existing.json()
+        status = str(rows[0].get("status") or "") if rows else ""
+        if status == "running":
+            return "in_flight", 409
+        if status == "completed":
+            return "completed", 409
+
+        # A previously failed run may be retried with the same key.
+        reclaim = client.patch(
+            f"{url}/rest/v1/scrape_runs?id=eq.{normalized_id}&status=eq.failed",
+            headers={**headers, "Prefer": "return=representation"},
+            json={"status": "running", "leads_found": 0, "reachable_count": 0, "quota_used": 0},
+        )
+        if reclaim.status_code in (200, 201) and reclaim.json():
+            return "claimed", 200
+        return "in_flight", 409
+
+
+def finalize_run_failure(run_id: str) -> None:
+    """Marks a claimed run as failed so a retry with the same key is not blocked."""
+    rest = _supabase_rest()
+    if not rest:
+        return
+    url, headers = rest
+    normalized_id = normalize_run_uuid(run_id)
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            client.patch(
+                f"{url}/rest/v1/scrape_runs?id=eq.{normalized_id}",
+                headers={**headers, "Prefer": "return=minimal"},
+                json={"status": "failed"},
+            )
+    except httpx.HTTPError:
+        pass
+
+
 def _parse_signals(raw: Any) -> list[str]:
     if isinstance(raw, list):
         return [str(s) for s in raw if s]
@@ -114,8 +209,8 @@ def sync_to_supabase(
     normalized_id = normalize_run_uuid(run_id)
     with httpx.Client(timeout=30.0) as client:
         run_resp = client.post(
-            f"{url}/rest/v1/scrape_runs",
-            headers={**headers, "Prefer": "return=minimal"},
+            f"{url}/rest/v1/scrape_runs?on_conflict=id",
+            headers={**headers, "Prefer": "resolution=merge-duplicates,return=minimal"},
             json={
                 "id": normalized_id,
                 "niche_id": niche_id,

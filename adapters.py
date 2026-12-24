@@ -25,7 +25,7 @@ def _build_lead(
     bio_text: str,
 ) -> dict[str, Any]:
     return {
-        "band_name": name[:120],
+        "band_name": name,
         "source": source,
         "youtube_channel_id": "",
         "yt_subs": 0,
@@ -33,7 +33,7 @@ def _build_lead(
         "email_type": classify_email(ex.get("email", "")),
         **ex,
         "_text": text,
-        "_bio_text": bio_text[:500],
+        "_bio_text": bio_text,
         "_top_videos": [],
     }
 
