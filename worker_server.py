@@ -17,11 +17,12 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from supabase_sync import sync_to_supabase
+from supabase_sync import claim_run, finalize_run_failure, sync_to_supabase
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
 ENGINE_DIR = Path(__file__).resolve().parent
+MAX_BODY_BYTES = 1_048_576
 
 
 class WorkerHandler(BaseHTTPRequestHandler):
@@ -32,6 +33,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -47,20 +49,28 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return
 
         secret = os.getenv("WORKER_SHARED_SECRET", "").strip()
-        if secret:
-            auth = self.headers.get("Authorization", "")
-            expected = f"Bearer {secret}"
-            if not hmac.compare_digest(auth, expected):
-                self._send_json(401, {"ok": False, "error": "Unauthorized"})
-                return
+        if not secret:
+            self._send_json(503, {"ok": False, "error": "Worker authentication is not configured"})
+            return
+
+        auth = self.headers.get("Authorization", "")
+        if not hmac.compare_digest(auth, f"Bearer {secret}"):
+            self._send_json(401, {"ok": False, "error": "Unauthorized"})
+            return
 
         try:
             length = int(self.headers.get("Content-Length") or "0")
-            payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
-        except (ValueError, json.JSONDecodeError):
+            if length <= 0 or length > MAX_BODY_BYTES:
+                self._send_json(413, {"ok": False, "error": "Request body must be between 1 byte and 1 MiB"})
+                return
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, json.JSONDecodeError, UnicodeDecodeError):
             self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
             return
 
+        if not isinstance(payload, dict):
+            self._send_json(400, {"ok": False, "error": "JSON body must be an object"})
+            return
         profile = payload.get("profile")
         if not isinstance(profile, dict):
             self._send_json(400, {"ok": False, "error": "Missing profile object"})
@@ -68,6 +78,35 @@ class WorkerHandler(BaseHTTPRequestHandler):
 
         run_id = str(payload.get("run_id") or uuid.uuid4())
         dry_run = bool(payload.get("dryRun", False))
+
+        mode = "dry_run" if dry_run else "live"
+        niche_id = str(profile.get("niche_id") or "custom")
+        display_name = str(profile.get("display_name") or "Custom Niche")
+        city = str((profile.get("location") or {}).get("city") or "")
+
+        if not dry_run:
+            claim_state, _ = claim_run(
+                run_id,
+                niche_id=niche_id,
+                display_name=display_name,
+                city=city,
+                mode=mode,
+            )
+            if claim_state == "in_flight":
+                self._send_json(
+                    409,
+                    {"ok": False, "error": "Run already in flight", "run_id": run_id, "run_status": "running"},
+                )
+                return
+            if claim_state == "completed":
+                self._send_json(
+                    409,
+                    {"ok": False, "error": "Run already completed", "run_id": run_id, "run_status": "completed"},
+                )
+                return
+            if claim_state == "error":
+                self._send_json(503, {"ok": False, "error": "Could not reserve run slot"})
+                return
 
         tmp_profile: Path | None = None
         tmp_csv: Path | None = None
@@ -99,6 +138,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 check=False,
             )
             if proc.returncode != 0:
+                if not dry_run:
+                    finalize_run_failure(run_id)
                 self._send_json(
                     500,
                     {
@@ -145,11 +186,17 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 },
             )
         except subprocess.TimeoutExpired:
+            if not dry_run:
+                finalize_run_failure(run_id)
             self._send_json(504, {"ok": False, "error": "Scrape timed out after 300s"})
+        except Exception as exc:  # noqa: BLE001
+            if not dry_run:
+                finalize_run_failure(run_id)
+            self._send_json(500, {"ok": False, "error": str(exc) or "Scrape failed"})
         finally:
-            for p in (tmp_profile, tmp_csv):
-                if p and p.exists():
-                    p.unlink(missing_ok=True)
+            for path in (tmp_profile, tmp_csv):
+                if path and path.exists():
+                    path.unlink(missing_ok=True)
 
 
 def main() -> None:
